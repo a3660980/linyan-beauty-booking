@@ -53,7 +53,7 @@ async function pushNotifications(env:Env){
  if(!env.LINE_CHANNEL_ACCESS_TOKEN)return;
  const rows=await env.DB.prepare("SELECT id,booking_id,user_id,kind,text,attempts FROM notifications WHERE state IN ('queued','failed','sending') AND retry_at<=? AND lease_until<? AND attempts<5 LIMIT 10").bind(Date.now(),Date.now()).all<{id:string;booking_id:string;user_id:string;kind:string;text:string;attempts:number}>();
  for(const n of rows.results){
-  if((n.kind==='review_requested'||n.kind.startsWith('reschedule_response:'))&&!isAdminId(n.user_id,env)){await env.DB.prepare("UPDATE notifications SET state='failed',attempts=5,error='通知對象已無管理權限',lease_until=0 WHERE id=?").bind(n.id).run();continue;}
+  if((n.kind==='review_requested'||n.kind.startsWith('reschedule_response:')||n.kind.startsWith('customer_cancellation:'))&&!isAdminId(n.user_id,env)){await env.DB.prepare("UPDATE notifications SET state='failed',attempts=5,error='通知對象已無管理權限',lease_until=0 WHERE id=?").bind(n.id).run();continue;}
   if(n.kind.startsWith('reschedule_requested:')){
    const proposal=await env.DB.prepare("SELECT id FROM booking_changes WHERE id=? AND state='pending' AND expires_at>?").bind(n.kind.slice('reschedule_requested:'.length),Date.now()).first();
    if(!proposal){await env.DB.prepare("UPDATE notifications SET state='failed',attempts=5,error='改期提案已失效',lease_until=0 WHERE id=?").bind(n.id).run();continue;}
@@ -117,7 +117,30 @@ async function api(req:Request,env:Env,ctx:ExecutionContext){
  }
  const cancel=path.match(/^\/api\/bookings\/([^/]+)\/cancel$/);if(cancel&&method==='POST'){
   const b=await env.DB.prepare('SELECT * FROM bookings WHERE id=? AND user_id=?').bind(cancel[1],s.id).first<Booking>();if(!b)fail('預約不存在',404);if(!['pending','confirmed'].includes(b.status))fail('此預約無法取消',409);const cfg=await settings(env);if(b.start-Date.now()<cfg.cancelHours*3600000)fail('已超過線上取消期限，請聯絡店家',409);
-  const r=await env.DB.prepare("UPDATE bookings SET status='cancelled',updated_at=?,version=version+1 WHERE id=? AND version=? AND status IN ('pending','confirmed')").bind(Date.now(),b.id,b.version).run();if(!r.meta.changes)fail('預約狀態已更新，請重新整理',409);await notify(env,b,'cancelled','您的預約已取消，時段已釋出。',origin);ctx.waitUntil(pushNotifications(env));return json({ok:true});
+  const recipient=await reviewRecipient(env);
+  const now=Date.now(),auditId=crypto.randomUUID();
+  const statements=[
+   env.DB.prepare("UPDATE bookings SET status='cancelled',updated_at=?,version=version+1 WHERE id=? AND user_id=? AND version=? AND status IN ('pending','confirmed')").bind(now,b.id,s.id,b.version),
+   env.DB.prepare("INSERT INTO audit(id,actor,action,booking_id,created_at) SELECT ?,?,'booking_cancelled_by_customer',?,? WHERE changes()=1").bind(auditId,s.id,b.id,now)
+  ];
+  const queueNotice=(userId:string,kind:string,message:string)=>env.DB.prepare(
+   'INSERT OR IGNORE INTO notifications(id,booking_id,user_id,kind,text) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM audit WHERE id=?)'
+  ).bind(crypto.randomUUID(),b.id,userId,kind,message,auditId);
+  statements.push(queueNotice(s.id,'cancelled',`您的預約已取消，時段已釋出。\n查看預約：${origin}/#my`));
+  if(recipient){
+   const time=(ms:number)=>new Date(ms+8*3600000).toISOString().slice(11,16);
+   statements.push(queueNotice(recipient,`customer_cancellation:${b.version+1}`,[
+    '客戶已自行取消預約',
+    `客人：${b.customer}`,
+    `原預約：${b.date} ${time(b.start)}–${time(serviceEnd(b))}`,
+    `服務：${b.service_name}・${b.spec}`,
+    `查看預約：${origin}/#admin`
+   ].join('\n')));
+  }
+  const [updated]=await env.DB.batch(statements);
+  if(!updated.meta.changes)fail('預約狀態已更新，請重新整理',409);
+  ctx.waitUntil(pushNotifications(env));
+  return json({ok:true});
  }
  if(!path.startsWith('/api/admin'))fail('找不到此功能',404);if(!isAdmin(s,env))fail('此帳號沒有管理權限',403);
  if(path==='/api/admin/customers'&&method==='GET'){

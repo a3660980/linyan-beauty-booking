@@ -388,6 +388,43 @@ test('review notifications never fall back to a different admin or trust a clien
  }finally{f.db.close()}
 });
 
+test('self-service cancellation records the customer and pushes one notice to the designated admin',async(t)=>{
+ const f=fixture();
+ f.env.ADMIN_LINE_USER_IDS='owner,other';
+ f.db.prepare("INSERT INTO notification_recipients VALUES('review_requested','owner')").run();
+ const background:Promise<unknown>[]=[];
+ f.ctx.waitUntil=promise=>{background.push(promise)};
+ try{
+  const base=payload();
+  const p={...base,date:offsetDate(base.date,2)};
+  const created=await request(f,'/bookings','customer','POST',p);
+  assert.equal(created.status,201);
+  const {id}=await created.json() as {id:string};
+  const adminPath=`/admin/bookings/${id}`;
+  assert.equal((await request(f,adminPath,'other','PATCH',{version:1,status:'confirmed',price:900,paid:false})).status,200);
+  await Promise.all(background.splice(0));
+  f.db.prepare("UPDATE notifications SET state='accepted'").run();
+  const sent:{to:string;messages:{text:string}[]}[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+   assert.equal(url,'https://api.line.me/v2/bot/message/push');
+   sent.push(JSON.parse(String(init.body)));
+   return new Response(null,{status:200});
+  });
+  Object.assign(f.env,{LINE_CHANNEL_ACCESS_TOKEN:'test-token'});
+  const cancelPath=`/bookings/${id}/cancel`;
+  assert.equal((await request(f,cancelPath,'other','POST',{})).status,404);
+  assert.equal((await request(f,cancelPath,'customer','POST',{})).status,200);
+  await Promise.all(background.splice(0));
+  assert.equal((await request(f,cancelPath,'customer','POST',{})).status,409);
+  assert.equal(f.db.prepare('SELECT status FROM bookings WHERE id=?').get(id)?.status,'cancelled');
+  const actions=f.db.prepare("SELECT actor FROM audit WHERE booking_id=? AND action='booking_cancelled_by_customer'").all(id);
+  assert.deepEqual(actions.map(row=>row.actor),['customer']);
+  assert.deepEqual(sent.map(message=>message.to).sort(),['customer','owner']);
+  const message=sent.find(notice=>notice.to==='owner')!.messages[0].text;
+  for(const expected of ['客戶已自行取消預約',p.customer,p.date,p.time,'日式單根','https://booking.test/#admin'])assert.ok(message.includes(expected));
+ }finally{f.db.close()}
+});
+
 test('customers see the service end while occupancy reserves at least thirty minutes, independent of later settings',async()=>{
  const f=fixture();try{
   const p=payload(),start=taipeiMs(p.date,p.time);
