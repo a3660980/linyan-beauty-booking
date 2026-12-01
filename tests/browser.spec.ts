@@ -632,3 +632,31 @@ test.describe('LINE iPhone calendar touch compatibility',()=>{
   await calendar.getByRole('button',{name:'查看這天的時段',exact:true}).tap();await expect(calendar).toHaveCount(0);await expect(trigger).toHaveAttribute('data-date','2026-12-03');await expect(page.locator('#root')).not.toHaveCSS('position','fixed');await expect(page.locator('body')).not.toHaveCSS('position','fixed');await page.getByRole('button',{name:'11:30',exact:true}).tap();await expect(page.getByRole('button',{name:'11:30',exact:true})).toHaveClass('selected');
  });
 });
+
+test('my bookings ask for confirmation and send the optional cancellation reason',async({page})=>{
+ await page.route('**/api/public',r=>r.fulfill({json:{services:SERVICES,settings:DEFAULT_SETTINGS,lineReady:true,lineUrl:''}}));
+ await page.route('**/api/me',r=>r.fulfill({json:{user:{id:'customer',name:'測試客人',friend:true,admin:false}}}));
+ let cancellation:{reason:string;version:number}|undefined;
+ await page.route('**/api/bookings',r=>r.fulfill({json:{bookings:[{...bookingFixture,status:cancellation?'cancelled':'confirmed'}]}}));
+ await page.route('**/api/bookings/*/cancel',r=>{
+  cancellation=r.request().postDataJSON();
+  return r.fulfill({json:{ok:true}});
+ });
+ await page.goto('/#my');
+ const cancel=page.getByRole('button',{name:'取消預約',exact:true});
+ const dialog=page.getByRole('dialog',{name:'確定取消這筆預約？'});
+ await cancel.click();
+ await expect(dialog).toContainText(bookingFixture.date);
+ await dialog.getByLabel('取消原因（選填）').fill('先不取消');
+ await dialog.getByRole('button',{name:'保留預約'}).click();
+ await expect(dialog).toBeHidden();
+ expect(cancellation).toBeUndefined();
+ await cancel.click();
+ const reason=dialog.getByLabel('取消原因（選填）');
+ await expect(reason).toHaveValue('');
+ await reason.fill('臨時無法到店');
+ await dialog.getByRole('button',{name:'確認取消預約'}).click();
+ await expect(page.locator('.reservation-info')).toContainText('已取消');
+ await expect(dialog).toBeHidden();
+ expect(cancellation).toEqual({reason:'臨時無法到店',version:bookingFixture.version});
+});

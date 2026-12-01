@@ -474,3 +474,32 @@ input[type=date]::-webkit-datetime-edit-fields-wrapper,input[type=time]::-webkit
 
 .booking-slot-heading{scroll-margin-top:24px;outline:none}
 .booking-selected-day{font-size:13px;color:var(--rose-dark);margin:-8px 0 18px}
+
+.cancel-dialog {
+ box-sizing:border-box;
+ width:min(100% - 32px, 460px);
+ max-height:calc(100dvh - 24px);
+ overflow:auto;
+ border:1px solid var(--line);
+ border-radius:14px;
+ padding:clamp(18px, 5vw, 28px);
+ background:#fcfaf7;
+ color:inherit;
+}
+.cancel-dialog::backdrop {background:rgb(41 31 28 / 45%)}
+.cancel-dialog h2 {margin:0 0 14px}
+.cancel-dialog p {line-height:1.6}
+.cancel-dialog textarea {
+ box-sizing:border-box;
+ width:100%;
+ font-size:16px;
+ resize:vertical;
+}
+.cancel-dialog-actions {
+ display:flex;
+ flex-wrap:wrap;
+ gap:12px;
+ margin-top:18px;
+}
+.cancel-dialog-actions .button {flex:1 1 135px}
+.booking-cancellation-reason {white-space:pre-wrap;overflow-wrap:anywhere}

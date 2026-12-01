@@ -390,6 +390,7 @@ test('review notifications never fall back to a different admin or trust a clien
 
 test('self-service cancellation records the customer and pushes one notice to the designated admin',async(t)=>{
  const f=fixture();
+ f.db.exec(readFileSync(new URL('../migrations/0014_cancellation_reason.sql',import.meta.url),'utf8'));
  f.env.ADMIN_LINE_USER_IDS='owner,other';
  f.db.prepare("INSERT INTO notification_recipients VALUES('review_requested','owner')").run();
  const background:Promise<unknown>[]=[];
@@ -413,15 +414,20 @@ test('self-service cancellation records the customer and pushes one notice to th
   Object.assign(f.env,{LINE_CHANNEL_ACCESS_TOKEN:'test-token'});
   const cancelPath=`/bookings/${id}/cancel`;
   assert.equal((await request(f,cancelPath,'other','POST',{})).status,404);
-  assert.equal((await request(f,cancelPath,'customer','POST',{})).status,200);
+  const reason='臨時無法到店';
+  assert.equal((await request(f,cancelPath,'customer','POST',{version:1,reason})).status,409);
+  assert.equal((await request(f,cancelPath,'customer','POST',{version:2,reason:'長'.repeat(301)})).status,400);
+  assert.equal((await request(f,cancelPath,'customer','POST',{version:2,reason:' '+reason+' '})).status,200);
   await Promise.all(background.splice(0));
   assert.equal((await request(f,cancelPath,'customer','POST',{})).status,409);
-  assert.equal(f.db.prepare('SELECT status FROM bookings WHERE id=?').get(id)?.status,'cancelled');
+  const booking=f.db.prepare('SELECT status,cancellation_reason FROM bookings WHERE id=?').get(id);
+  assert.equal(booking?.status,'cancelled');
+  assert.equal(booking?.cancellation_reason,reason);
   const actions=f.db.prepare("SELECT actor FROM audit WHERE booking_id=? AND action='booking_cancelled_by_customer'").all(id);
   assert.deepEqual(actions.map(row=>row.actor),['customer']);
   assert.deepEqual(sent.map(message=>message.to).sort(),['customer','owner']);
   const message=sent.find(notice=>notice.to==='owner')!.messages[0].text;
-  for(const expected of ['客戶已自行取消預約',p.customer,p.date,p.time,'日式單根','https://booking.test/#admin'])assert.ok(message.includes(expected));
+  for(const expected of ['客戶已自行取消預約',p.customer,p.date,p.time,'日式單根',`取消原因：${reason}`,'https://booking.test/#admin'])assert.ok(message.includes(expected));
  }finally{f.db.close()}
 });
 

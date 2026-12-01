@@ -117,10 +117,13 @@ async function api(req:Request,env:Env,ctx:ExecutionContext){
  }
  const cancel=path.match(/^\/api\/bookings\/([^/]+)\/cancel$/);if(cancel&&method==='POST'){
   const b=await env.DB.prepare('SELECT * FROM bookings WHERE id=? AND user_id=?').bind(cancel[1],s.id).first<Booking>();if(!b)fail('預約不存在',404);if(!['pending','confirmed'].includes(b.status))fail('此預約無法取消',409);const cfg=await settings(env);if(b.start-Date.now()<cfg.cancelHours*3600000)fail('已超過線上取消期限，請聯絡店家',409);
+  const input=req.body?await body(req):{};
+  if(input?.version!==undefined&&input.version!==b.version)fail('預約已更新，請重新整理後再確認取消',409);
+  const reason=input?.reason===undefined?'':text(input.reason,300);
   const recipient=await reviewRecipient(env);
   const now=Date.now(),auditId=crypto.randomUUID();
   const statements=[
-   env.DB.prepare("UPDATE bookings SET status='cancelled',updated_at=?,version=version+1 WHERE id=? AND user_id=? AND version=? AND status IN ('pending','confirmed')").bind(now,b.id,s.id,b.version),
+   env.DB.prepare("UPDATE bookings SET status='cancelled',cancellation_reason=?,updated_at=?,version=version+1 WHERE id=? AND user_id=? AND version=? AND status IN ('pending','confirmed')").bind(reason||null,now,b.id,s.id,b.version),
    env.DB.prepare("INSERT INTO audit(id,actor,action,booking_id,created_at) SELECT ?,?,'booking_cancelled_by_customer',?,? WHERE changes()=1").bind(auditId,s.id,b.id,now)
   ];
   const queueNotice=(userId:string,kind:string,message:string)=>env.DB.prepare(
@@ -134,6 +137,7 @@ async function api(req:Request,env:Env,ctx:ExecutionContext){
     `客人：${b.customer}`,
     `原預約：${b.date} ${time(b.start)}–${time(serviceEnd(b))}`,
     `服務：${b.service_name}・${b.spec}`,
+    ...(reason?[`取消原因：${reason}`]:[]),
     `查看預約：${origin}/#admin`
    ].join('\n')));
   }
